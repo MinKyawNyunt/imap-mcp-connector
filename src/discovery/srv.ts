@@ -15,7 +15,9 @@ async function best(resolve: Resolver, name: string): Promise<Lookup> {
   } catch (err) {
     return DEFINITIVE.has((err as { code?: unknown } | null)?.code) ? { status: 'not_found' } : { status: 'error' };
   }
-  const usable = records.filter((r) => r.name && r.name !== '.');
+  const usable = records.filter(
+    (r) => r.name && r.name !== '.' && Number.isInteger(r.port) && r.port >= 1 && r.port <= 65535,
+  );
   usable.sort((a, b) => a.priority - b.priority || b.weight - a.weight);
   return usable[0] ? { status: 'found', record: usable[0] } : { status: 'not_found' };
 }

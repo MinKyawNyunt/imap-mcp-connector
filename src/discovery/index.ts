@@ -42,10 +42,15 @@ export async function discoverSettings(
       result = await lookup(domain);
     } catch {
       failed = true;
-      continue;
+      break;
     }
     if (result.status === 'found') return result.settings;
-    if (result.status === 'error') failed = true;
+    if (result.status === 'error') {
+      // Never fall through to a weaker source (unauthenticated DNS SRV) because a stronger one (HTTPS ISPDB) failed:
+      // whoever can break the HTTPS lookup could otherwise pick the server that receives the password.
+      failed = true;
+      break;
+    }
   }
   if (failed) throw new DiscoveryUnavailableError();
   return null;

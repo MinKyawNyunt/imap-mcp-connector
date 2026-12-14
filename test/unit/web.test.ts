@@ -1,3 +1,4 @@
+import { gzipSync } from 'node:zlib';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import type { OAuthClientInformationFull } from '@modelcontextprotocol/sdk/shared/auth.js';
@@ -187,6 +188,20 @@ describe('web', () => {
       expect(findUserByEmail(deps.db, 'alice@x.org')).toBeDefined();
     },
   );
+
+  it('refuses compressed request bodies instead of inflating them', async () => {
+    const { app } = testApp();
+    const agent = request.agent(app);
+    await agent.get('/login');
+    const body = Buffer.concat([gzipSync('email=a%40x.org&password=x'), Buffer.from('trailing garbage')]);
+    const res = await agent
+      .post('/login')
+      .set('Content-Type', 'application/x-www-form-urlencoded')
+      .set('Content-Encoding', 'gzip')
+      .send(body);
+    expect(res.status).toBe(415);
+    expect((await request(app).get('/healthz')).status).toBe(200);
+  });
 
   it('answers 413 for an oversized form body', async () => {
     const { app } = testApp();

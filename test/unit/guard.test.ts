@@ -20,6 +20,13 @@ describe('isAllowed', () => {
     expect(isAllowed(byDomain, 'a@x.org', 'imap.x.org')).toBe(false);
   });
 
+  it('a full address in the domain list allows only that address', () => {
+    const one = testConfig({ ALLOWED_EMAIL_DOMAINS: 'me@example.com', ALLOWED_IMAP_HOSTS: 'imap.example.com' });
+    expect(isAllowed(one, 'Me@Example.com', 'imap.example.com')).toBe(true);
+    expect(isAllowed(one, 'other@example.com', 'imap.example.com')).toBe(false);
+    expect(isAllowed(one, 'me@example.com', 'imap.attacker.net')).toBe(false);
+  });
+
   it('only hosts set: listed hosts for any domain, case-insensitively', () => {
     const byHost = testConfig({ ALLOWED_IMAP_HOSTS: 'imap.gmail.com' });
     expect(isAllowed(byHost, 'a@x.org', 'IMAP.gmail.com')).toBe(true);

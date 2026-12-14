@@ -19,13 +19,17 @@ const defaultLookup: LookupAll = (host) => dns.lookup(host, { all: true });
  * ALLOWED_IMAP_HOSTS (other than "*") restricts which servers they may use. An empty list does not restrict.
  */
 export function isAllowed(config: Config, email: string, imapHost: string): boolean {
-  const domain = email.slice(email.lastIndexOf('@') + 1).toLowerCase();
   const host = imapHost.toLowerCase();
-  const domains = config.allowedEmailDomains;
   const hosts = config.allowedImapHosts;
-  const domainOk = domains.length === 0 || domains.includes(domain);
   const hostOk = hosts.length === 0 || hosts.includes('*') || hosts.includes(host);
-  return domainOk && hostOk;
+  return isEmailAllowed(config, email) && hostOk;
+}
+
+/** The ALLOWED_EMAIL_DOMAINS half of isAllowed. An entry containing '@' allows exactly that address. */
+export function isEmailAllowed(config: Config, email: string): boolean {
+  const domains = config.allowedEmailDomains;
+  const domain = email.slice(email.lastIndexOf('@') + 1).toLowerCase();
+  return domains.length === 0 || domains.includes(domain) || domains.includes(email.trim().toLowerCase());
 }
 
 /** True when ALLOWED_IMAP_HOSTS names this host; the "*" wildcard does not count. */

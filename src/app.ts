@@ -103,7 +103,7 @@ export function createApp(deps: AppDeps): express.Express {
       cookie: { httpOnly: true, secure: deps.config.isProduction, sameSite: 'lax', maxAge: 7 * 24 * 60 * 60 * 1000 },
     }),
   );
-  app.use(express.urlencoded({ extended: false, limit: '100kb' }));
+  app.use(express.urlencoded({ extended: false, limit: '100kb', inflate: false }));
   app.use(webRouter(deps));
   app.use(consentRouter(deps));
   app.use((_req, res) => {

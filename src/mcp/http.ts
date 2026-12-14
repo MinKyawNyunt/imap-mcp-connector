@@ -14,7 +14,7 @@ export function mcpRouter(deps: AppDeps): Router {
     resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(mcpUrl(deps.config)),
   });
 
-  router.post('/mcp', auth, express.json({ limit: '1mb' }), async (req, res) => {
+  router.post('/mcp', auth, express.json({ limit: '1mb', inflate: false }), async (req, res) => {
     const userId = Number(req.auth?.extra?.userId);
     const user = findUserById(deps.db, userId);
     if (!user) {

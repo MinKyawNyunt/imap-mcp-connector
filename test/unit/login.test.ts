@@ -68,12 +68,35 @@ describe('login', () => {
     expect(findUserByEmail(d.db, 'alice@x.org')).toBeUndefined();
   });
 
-  it('rate limits after 5 failures for an email', async () => {
+  it('rate limits after 5 failures for an email from one IP', async () => {
     const d = deps();
-    for (let i = 0; i < 5; i++) await login(d, { ...input, password: 'wrong', ip: `10.0.0.${i}` });
-    const r = await login(d, { ...input, ip: '9.9.9.9' });
+    for (let i = 0; i < 5; i++) await login(d, { ...input, password: 'wrong' });
+    const r = await login(d, input);
     expect(r).toEqual({ status: 'error', message: expect.stringMatching(/Too many/) });
     expect(d.verifyImap).toHaveBeenCalledTimes(5);
+  });
+
+  it("a stranger's failures do not lock the owner out from another IP", async () => {
+    const d = deps();
+    for (let i = 0; i < 5; i++) await login(d, { ...input, password: 'wrong', ip: '6.6.6.6' });
+    expect((await login(d, { ...input, ip: '6.6.6.6' })).status).toBe('error');
+    expect((await login(d, { ...input, ip: '9.9.9.9' })).status).toBe('ok');
+  });
+
+  it('rate limits an email after 30 failures across all IPs', async () => {
+    const d = deps();
+    for (let i = 0; i < 30; i++) await login(d, { ...input, password: 'wrong', ip: `10.0.${i}.1` });
+    const r = await login(d, { ...input, ip: '9.9.9.9' });
+    expect(r).toEqual({ status: 'error', message: expect.stringMatching(/Too many/) });
+    expect(d.verifyImap).toHaveBeenCalledTimes(30);
+  });
+
+  it('refuses an address outside ALLOWED_EMAIL_DOMAINS before any discovery', async () => {
+    const d = deps({ config: testConfig({ ALLOWED_EMAIL_DOMAINS: 'me@x.org', ALLOWED_IMAP_HOSTS: 'imap.x.org' }) });
+    const r = await login(d, { ...input, email: 'other@x.org' });
+    expect(r).toEqual({ status: 'error', message: expect.stringMatching(/not allowed/) });
+    expect(d.discover).not.toHaveBeenCalled();
+    expect(d.verifyImap).not.toHaveBeenCalled();
   });
 
   it('rate limits after 10 failures from one IP', async () => {
@@ -155,9 +178,9 @@ describe('login', () => {
 
   it('does not run discovery for a rate-limited email', async () => {
     const d = deps();
-    for (let i = 0; i < 5; i++) await login(d, { ...input, password: 'wrong', ip: `10.0.0.${i}` });
+    for (let i = 0; i < 5; i++) await login(d, { ...input, password: 'wrong' });
     expect(d.discover).toHaveBeenCalledTimes(5);
-    const r = await login(d, { ...input, ip: '9.9.9.9' });
+    const r = await login(d, input);
     expect(r).toEqual({ status: 'error', message: expect.stringMatching(/Too many/) });
     expect(d.discover).toHaveBeenCalledTimes(5);
   });
@@ -265,6 +288,14 @@ describe('login', () => {
     expect(errorCount).toBeGreaterThanOrEqual(1);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     expect((d.verifyImap as any).mock.calls.length).toBeLessThanOrEqual(5);
+  });
+
+  it('unavailable errors keep counting against the IP', async () => {
+    const d = deps({ verifyImap: vi.fn(async () => 'unavailable' as VerifyResult) });
+    for (let i = 0; i < 10; i++) await login(d, { ...input, email: `u${i}@x.org` });
+    const r = await login(d, { ...input, email: 'fresh@x.org' });
+    expect(r).toEqual({ status: 'error', message: expect.stringMatching(/Too many/) });
+    expect(d.verifyImap).toHaveBeenCalledTimes(10);
   });
 
   it('unavailable errors do not count as login failures', async () => {

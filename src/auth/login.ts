@@ -6,13 +6,17 @@ import {
   createUser, findUserByEmail, findUserById, normalizeEmail, recordLogin, serverSettingsOf, setSettingsSource, type User,
 } from '../db/users.js';
 import { DiscoveryUnavailableError } from '../discovery/index.js';
-import { GuardError, isListedImapHost, isTrustedServer, type PinnedAddresses } from '../guard.js';
+import { GuardError, isEmailAllowed, isListedImapHost, isTrustedServer, type PinnedAddresses } from '../guard.js';
 import type { ImapTarget, VerifyResult } from '../mail/imap.js';
 import type { MailServerSettings, SettingsSource } from '../types.js';
 
 const WINDOW_MS = 15 * 60 * 1000;
 const MAX_FAILURES_PER_IP = 10;
-const MAX_FAILURES_PER_EMAIL = 5;
+// Failures for one address from one IP. Keyed on the pair so that a stranger's wrong guesses cannot lock the owner
+// out from the owner's own IP (the IMAP server limits guessing too; this only has to keep the connector polite).
+const MAX_FAILURES_PER_IP_EMAIL = 5;
+// Failures for one address from all IPs together: a looser ceiling against distributed guessing.
+const MAX_FAILURES_PER_EMAIL = 30;
 const MAX_DISCOVERIES_PER_IP = 20;
 
 export interface LoginDeps {
@@ -39,6 +43,7 @@ export type LoginResult =
 const TOO_MANY = 'Too many sign-in attempts. Try again in 15 minutes.';
 const UNAPPROVED_SERVER =
   "This instance only uses mail servers it can detect automatically or that the administrator listed in ALLOWED_IMAP_HOSTS, and yours is neither. Ask the administrator to add your IMAP server.";
+const NOT_ALLOWED = 'This email address is not allowed on this instance. Ask the administrator.';
 const BAD_CREDENTIALS =
   'Email or password incorrect. Many providers (Gmail, iCloud, Yahoo) require an app password instead of your normal password.';
 
@@ -51,14 +56,19 @@ export async function login(deps: LoginDeps, input: LoginInput): Promise<LoginRe
   const since = now - WINDOW_MS;
   const ipKey = `ip:${input.ip}`;
   const emailKey = `email:${email}`;
+  const ipEmailKey = `ip_email:${input.ip}:${email}`;
+  const limits: [string, number][] = [
+    [ipKey, MAX_FAILURES_PER_IP],
+    [ipEmailKey, MAX_FAILURES_PER_IP_EMAIL],
+    [emailKey, MAX_FAILURES_PER_EMAIL],
+  ];
 
   // Checked before discovery so throttled clients cannot make the server hammer ISPDB/DNS.
-  if (
-    loginFailuresSince(deps.db, ipKey, since) >= MAX_FAILURES_PER_IP ||
-    loginFailuresSince(deps.db, emailKey, since) >= MAX_FAILURES_PER_EMAIL
-  ) {
+  if (limits.some(([key, max]) => loginFailuresSince(deps.db, key, since) >= max)) {
     return { status: 'error', message: TOO_MANY };
   }
+  // Before discovery, so a refused address never makes the server query ISPDB or DNS on its behalf.
+  if (!isEmailAllowed(deps.config, email)) return { status: 'error', message: NOT_ALLOWED };
 
   const existing = findUserByEmail(deps.db, email);
   let settings: MailServerSettings;
@@ -104,15 +114,11 @@ export async function login(deps: LoginDeps, input: LoginInput): Promise<LoginRe
     throw err;
   }
 
-  const ipAttemptId = recordLoginFailure(deps.db, ipKey, now);
-  const emailAttemptId = recordLoginFailure(deps.db, emailKey, now);
+  const attemptIds = limits.map(([key]) => recordLoginFailure(deps.db, key, now));
+  const forget = () => attemptIds.forEach((id) => deleteLoginAttempt(deps.db, id));
 
-  if (
-    loginFailuresSince(deps.db, ipKey, since) > MAX_FAILURES_PER_IP ||
-    loginFailuresSince(deps.db, emailKey, since) > MAX_FAILURES_PER_EMAIL
-  ) {
-    deleteLoginAttempt(deps.db, ipAttemptId);
-    deleteLoginAttempt(deps.db, emailAttemptId);
+  if (limits.some(([key, max]) => loginFailuresSince(deps.db, key, since) > max)) {
+    forget();
     return { status: 'error', message: TOO_MANY };
   }
 
@@ -121,16 +127,16 @@ export async function login(deps: LoginDeps, input: LoginInput): Promise<LoginRe
     input.password,
   );
   if (result === 'unavailable') {
-    deleteLoginAttempt(deps.db, ipAttemptId);
-    deleteLoginAttempt(deps.db, emailAttemptId);
+    // Not the user's fault, so the address keeps its budget; the IP's attempt stays counted so that an unreachable
+    // server cannot be used to make the connector open unlimited connections.
+    attemptIds.slice(1).forEach((id) => deleteLoginAttempt(deps.db, id));
     return { status: 'error', message: "Couldn't reach your mail server. Check the settings or try again shortly." };
   }
   if (result === 'bad_credentials') {
     return { status: 'error', message: BAD_CREDENTIALS };
   }
 
-  deleteLoginAttempt(deps.db, ipAttemptId);
-  deleteLoginAttempt(deps.db, emailAttemptId);
+  forget();
 
   const passwordEnc = encryptSecret(deps.config.encryptionKey, input.password);
   if (existing) {

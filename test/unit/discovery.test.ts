@@ -143,6 +143,11 @@ describe('fetchIspdb', () => {
     expect(await fetchIspdb('x.org', failWith(new TypeError('fetch failed')))).toEqual({ status: 'error' });
   });
 
+  it('reports an error for an oversized body without parsing it', async () => {
+    const huge = ISPDB_XML.replace('<clientConfig', `<!--${' '.repeat(70 * 1024)}--><clientConfig`);
+    expect(await fetchIspdb('x.org', respond(huge, 200))).toEqual({ status: 'error' });
+  });
+
   it('reports an error for an unparseable 2xx body', async () => {
     expect(await fetchIspdb('x.org', respond('<html><body>Service unavailable', 200))).toEqual({ status: 'error' });
     expect(await fetchIspdb('x.org', respond('not xml', 200))).toEqual({ status: 'error' });
@@ -187,6 +192,14 @@ describe('resolveSrvSettings', () => {
       throw dnsError('ENOTFOUND');
     };
     expect(await resolveSrvSettings('x.org', resolve)).toEqual({ status: 'not_found' });
+  });
+
+  it('ignores SRV records with an out-of-range port', async () => {
+    const bad = async (name: string) => {
+      if (name === '_imaps._tcp.x.org') return [{ name: 'imap.x.org', port: 0, priority: 1, weight: 0 }];
+      throw dnsError('ENOTFOUND');
+    };
+    expect(await resolveSrvSettings('x.org', bad)).toEqual({ status: 'not_found' });
   });
 
   it('reports an error when a DNS lookup fails', async () => {
@@ -238,9 +251,11 @@ describe('discoverSettings', () => {
     await expect(discoverSettings('a@x.org', { ...none, ispdb: async () => { throw new Error('x'); } })).rejects.toBeInstanceOf(DiscoveryUnavailableError);
   });
 
-  it('returns settings when one source fails but another finds them', async () => {
-    expect(await discoverSettings('a@x.org', { ispdb: async () => ({ status: 'error' }), srv: async () => ({ status: 'found', settings: hit }) })).toEqual(hit);
-    expect(await discoverSettings('a@x.org', { ispdb: async () => { throw new Error('x'); }, srv: async () => ({ status: 'found', settings: hit }) })).toEqual(hit);
+  it('does not fall back to DNS SRV when the ISPDB lookup failed', async () => {
+    const srv = vi.fn(async () => ({ status: 'found', settings: hit }) as const);
+    await expect(discoverSettings('a@x.org', { ispdb: async () => ({ status: 'error' }), srv })).rejects.toBeInstanceOf(DiscoveryUnavailableError);
+    await expect(discoverSettings('a@x.org', { ispdb: async () => { throw new Error('x'); }, srv })).rejects.toBeInstanceOf(DiscoveryUnavailableError);
+    expect(srv).not.toHaveBeenCalled();
   });
 
   it('covers borrowed presets such as GMX and Posteo', async () => {

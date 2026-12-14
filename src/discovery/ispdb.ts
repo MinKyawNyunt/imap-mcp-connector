@@ -72,6 +72,28 @@ function isClientConfig(xml: string): boolean {
   }
 }
 
+// Real ISPDB answers are a few kilobytes; anything far larger is not one, and is not worth parsing.
+const MAX_ISPDB_BYTES = 64 * 1024;
+
+/** Reads the body as UTF-8 text, or returns null as soon as it exceeds maxBytes. */
+async function readCapped(res: Response, maxBytes: number): Promise<string | null> {
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 export async function fetchIspdb(domain: string, fetchFn: typeof fetch = fetch): Promise<DiscoveryResult> {
   try {
     const res = await fetchFn(`https://autoconfig.thunderbird.net/v1.1/${encodeURIComponent(domain)}`, {
@@ -80,8 +102,8 @@ export async function fetchIspdb(domain: string, fetchFn: typeof fetch = fetch):
     // Only a 404 means the ISPDB has no entry; rate limiting, outages and the like are failed lookups.
     if (res.status === 404) return { status: 'not_found' };
     if (!res.ok) return { status: 'error' };
-    const body = await res.text();
-    if (!isClientConfig(body)) return { status: 'error' };
+    const body = await readCapped(res, MAX_ISPDB_BYTES);
+    if (body === null || !isClientConfig(body)) return { status: 'error' };
     const settings = parseIspdb(body, domain);
     return settings ? { status: 'found', settings } : { status: 'not_found' };
   } catch {
